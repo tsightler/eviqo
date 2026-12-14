@@ -20,6 +20,7 @@ import {
   publishDeviceDiscovery,
   removeDeviceDiscovery,
   CONTROLLABLE_WIDGETS,
+  getControlBounds,
   WIDGET_MAPPINGS,
   getTopicId,
 } from './ha-discovery';
@@ -46,6 +47,15 @@ const VALUE_TRANSFORMERS: Record<string, (value: string) => string> = {
 };
 
 /**
+ * Render an untrusted MQTT payload for a log line: JSON-quoted so control
+ * characters (newlines, NUL) cannot forge or break log lines, and truncated.
+ */
+function describePayload(payload: string): string {
+  const shown = payload.length > 64 ? `${payload.slice(0, 64)}...` : payload;
+  return JSON.stringify(shown);
+}
+
+/**
  * Gateway state
  */
 export type GatewayState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -65,8 +75,10 @@ export class EviqoMqttGateway extends EventEmitter {
   private isReconnecting = false;
   private reconnectAttempts = 0;
   // Map command topics to device/pin info for handling MQTT commands
-  private commandTopicMap: Map<string, { deviceId: string; pin: string }> =
-    new Map();
+  private commandTopicMap: Map<
+    string,
+    { deviceId: string; pin: string; min: number; max: number }
+  > = new Map();
   // Reverse map from deviceId:pin to state topic for updating state after commands
   private pinToStateTopicMap: Map<string, string> = new Map();
   // Track current status per device (0=unplugged, 1=plugged, 2=charging, 3=stopped)
@@ -345,9 +357,12 @@ export class EviqoMqttGateway extends EventEmitter {
             const stateTopic = `${this.config.topicPrefix}/${device.id}/${entityId}/state`;
 
             // Store mapping for handling commands
+            const bounds = getControlBounds(device, controlSettings);
             this.commandTopicMap.set(commandTopic, {
               deviceId: String(device.id),
               pin: controlSettings.pin,
+              min: bounds.min,
+              max: bounds.max,
             });
 
             // Store reverse mapping for updating state after command sent
@@ -582,7 +597,7 @@ export class EviqoMqttGateway extends EventEmitter {
    * Handle incoming MQTT message (for commands)
    */
   private async handleMqttMessage(topic: string, message: string): Promise<void> {
-    logger.debug(`Received MQTT message on ${topic}: ${message}`);
+    logger.debug(`Received MQTT message on ${topic}: ${describePayload(message)}`);
 
     if (!this.eviqoClient) {
       logger.error('Cannot send command: Eviqo client not connected');
@@ -603,8 +618,20 @@ export class EviqoMqttGateway extends EventEmitter {
       return;
     }
 
-    const { deviceId, pin } = commandInfo;
-    const value = message.trim();
+    const { deviceId, pin, min, max } = commandInfo;
+    const raw = message.trim();
+
+    // Anything that can publish to the broker can reach this topic, not just
+    // the Home Assistant slider, so enforce the same rules here: a plain
+    // integer within the device's range. This also keeps NUL bytes (the
+    // field separator of the command format) out of the command.
+    if (!/^\d{1,3}$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+      logger.warn(
+        `Rejected command on ${topic}: ${describePayload(message)} is not an integer from ${min} to ${max}`
+      );
+      return;
+    }
+    const value = String(Number(raw)); // canonical form, e.g. "032" -> "32"
 
     logger.info(
       `Sending command: device=${deviceId} pin=${pin} value=${value}`
@@ -685,7 +712,7 @@ export class EviqoMqttGateway extends EventEmitter {
           logger.warn(`Unknown status ${currentStatus} for device ${deviceId}`);
         }
       } else {
-        logger.warn(`Unknown charging command: ${command}`);
+        logger.warn(`Unknown charging command: ${describePayload(command)}`);
       }
     } catch (error) {
       logger.error(`Failed to send charging command: ${error}`);
