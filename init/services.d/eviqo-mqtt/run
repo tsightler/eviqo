@@ -19,7 +19,8 @@ if bashio::supervisor.ping 2>/dev/null; then
 
     # Get MQTT URL from addon config (defaults to auto-discovery URL)
     export EVIQO_MQTT_URL=$(bashio::config "mqtt_url")
-    bashio::log.info "MQTT URL template: ${EVIQO_MQTT_URL}"
+    # Mask any password embedded in the URL (mqtt://user:pass@host) before logging
+    bashio::log.info "MQTT URL template: $(printf '%s' "${EVIQO_MQTT_URL}" | sed -E 's#(://[^:/@]+:)[^@]*@#\1***@#')"
 
     # Set MQTT auto-discovery environment variables from HA MQTT service
     if bashio::services.available "mqtt"; then
