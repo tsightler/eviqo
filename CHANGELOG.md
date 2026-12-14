@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Fixed startup failing while a charger is actively charging: live widget updates pushed by the cloud could arrive between a request and its reply and were mistaken for the reply ("Invalid device query response", "Cannot read properties of undefined (reading 'widgets')"). Request/response exchanges now skip widget updates (still dispatching them as `widgetUpdate` events) and keep waiting for the real reply
 - Fixed fatal crash when service outage returns invalid device query response without `docs` property
 - Fixed connection storm during outages - prevented hundreds of parallel reconnection attempts
 - Fixed memory leaks from WebSocket event listeners not being cleaned up during reconnection
