@@ -540,6 +540,11 @@ export class EviqoWebsocketConnection extends EventEmitter {
    * @param value - Value string (e.g., "32" for 32 amps)
    */
   async sendCommand(deviceId: string, pin: string, value: string): Promise<void> {
+    // NUL separates the fields: a NUL inside one would inject extra fields
+    if ([deviceId, pin, value].some((part) => part.includes('\0'))) {
+      throw new Error('Command fields must not contain NUL characters');
+    }
+
     // Build payload: deviceId\0vw\0pin\0value
     const payload = `${deviceId}\0vw\0${pin}\0${value}`;
 

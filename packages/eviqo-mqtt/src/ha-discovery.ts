@@ -275,6 +275,31 @@ export function findWidgetValue(device: EviqoDevicePageModel, widgetName: string
 }
 
 /**
+ * Allowed range for a controllable widget on a device.
+ *
+ * Used both for the Home Assistant entity (slider bounds) and by the gateway
+ * to validate incoming MQTT commands, so a client publishing straight to the
+ * command topic cannot send what the UI would not allow.
+ */
+export function getControlBounds(
+  device: EviqoDevicePageModel,
+  settings: { min: number; maxWidgetName?: string; defaultMax?: number }
+): { min: number; max: number } {
+  let max = settings.defaultMax || 48;
+  if (settings.maxWidgetName) {
+    const maxWidgetValue = findWidgetValue(device, settings.maxWidgetName);
+    if (maxWidgetValue) {
+      const parsed = parseInt(maxWidgetValue, 10);
+      // 0 means unlimited, use default max
+      if (parsed > 0) {
+        max = parsed;
+      }
+    }
+  }
+  return { min: settings.min, max };
+}
+
+/**
  * Create Home Assistant number entity discovery config
  */
 export function createNumberConfig(
@@ -288,18 +313,7 @@ export function createNumberConfig(
   const entityId = settings.topic_id;
   const uniqueId = `${deviceId}_${entityId}_control`;
 
-  // Determine max value from widget or default
-  let maxValue = settings.defaultMax || 48;
-  if (settings.maxWidgetName) {
-    const maxWidgetValue = findWidgetValue(device, settings.maxWidgetName);
-    if (maxWidgetValue) {
-      const parsed = parseInt(maxWidgetValue, 10);
-      // 0 means unlimited, use default max
-      if (parsed > 0) {
-        maxValue = parsed;
-      }
-    }
-  }
+  const { max: maxValue } = getControlBounds(device, settings);
 
   const config: HaEntityConfig = {
     name: `${name} Limit`,
