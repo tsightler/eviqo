@@ -192,7 +192,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
     // Header: 0x01300001
     await this.sendMessage(initPayload, 0x01, 0x30, 0x00, 0x01, 'INIT');
 
-    const { payload } = await this.listen();
+    const { payload } = await this.listen(10, true);
     if (payload === null) {
       throw new Error('Init message failed');
     }
@@ -228,7 +228,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
       'LOGIN'
     );
 
-    const { payload } = await this.listen();
+    const { payload } = await this.listen(10, true);
     if (payload === null) {
       throw new Error('Did not get back user payload');
     }
@@ -266,7 +266,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
       'DEVICE QUERY'
     );
 
-    const { payload } = await this.listen();
+    const { payload } = await this.listen(10, true);
     const deviceResponse = payload as unknown as EviqoDeviceQueryModel;
 
     // Guard against invalid response during service outages
@@ -312,8 +312,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
       'DEVICE NUMBER'
     );
 
-    // Expect one message
-    let result = await this.listen();
+    // Expect one reply (live widget updates are dispatched, not mistaken for it)
+    let result = await this.listen(10, true);
     logger.debug(JSON.stringify(result.header));
     logger.debug(JSON.stringify(result.payload));
 
@@ -330,7 +330,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
       'DEVICE PAGE'
     );
 
-    result = await this.listen();
+    result = await this.listen(10, true);
     return result.payload as unknown as EviqoDevicePageModel;
   }
 
@@ -466,11 +466,26 @@ export class EviqoWebsocketConnection extends EventEmitter {
   /**
    * Listen for incoming messages
    *
+   * By default this resolves with the first binary message received, whatever
+   * it is. Live widget updates are always dispatched via the `widgetUpdate`
+   * event as they arrive.
+   *
+   * Request/response exchanges (INIT, LOGIN, DEVICE QUERY, DEVICE PAGE, ...)
+   * must pass `skipWidgetUpdates = true`. The cloud pushes widget updates at
+   * any time (for example while a charger is actively charging), so without
+   * it an update that lands between a request and its reply gets mistaken for
+   * the reply. That breaks startup with errors like "Invalid device query
+   * response" or "Cannot read properties of undefined (reading 'widgets')".
+   * With it, updates are still dispatched but listening continues until a
+   * non-update message arrives or the timeout elapses.
+   *
    * @param duration - Timeout duration in seconds (default: 10)
+   * @param skipWidgetUpdates - Keep waiting past widget updates (default: false)
    * @returns Parsed message with header and payload
    */
   async listen(
-    duration = 10
+    duration = 10,
+    skipWidgetUpdates = false
   ): Promise<{
     header: MessageHeader | null;
     payload: Record<string, unknown> | string | null;
@@ -483,8 +498,20 @@ export class EviqoWebsocketConnection extends EventEmitter {
     }
 
     try {
-      // Declare handler in outer scope so both promises can access it
+      // Declare handler/timer in outer scope so both promises can access them
       let messageHandler: ((message: WebSocket.Data) => void) | null = null;
+      let timer: NodeJS.Timeout | null = null;
+
+      const stopListening = (): void => {
+        if (messageHandler) {
+          this.ws?.removeListener('message', messageHandler);
+          messageHandler = null; // Prevent double removal
+        }
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
 
       return await Promise.race([
         new Promise<{
@@ -498,12 +525,15 @@ export class EviqoWebsocketConnection extends EventEmitter {
 
               if (header && header.payloadType === 'widget_update') {
                 this.handleWidgetUpdate(payload as Record<string, unknown>);
+
+                if (skipWidgetUpdates) {
+                  // Not the reply we are waiting for: keep the handler
+                  // attached (no gap where a message could be missed).
+                  return;
+                }
               }
 
-              if (messageHandler) {
-                this.ws?.removeListener('message', messageHandler);
-                messageHandler = null; // Prevent double removal
-              }
+              stopListening();
               resolve({ header, payload });
             }
           };
@@ -514,12 +544,10 @@ export class EviqoWebsocketConnection extends EventEmitter {
           header: MessageHeader | null;
           payload: Record<string, unknown> | string | null;
         }>((resolve) => {
-          setTimeout(() => {
+          timer = setTimeout(() => {
             logger.debug('Listening period ended');
-            if (messageHandler) {
-              this.ws?.removeListener('message', messageHandler);
-              messageHandler = null; // Prevent double removal
-            }
+            timer = null;
+            stopListening();
             resolve({ header: null, payload: null });
           }, duration * 1000);
         }),
