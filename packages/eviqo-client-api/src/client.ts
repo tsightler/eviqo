@@ -225,7 +225,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
       0x02,
       0x00,
       0x03,
-      'LOGIN'
+      'LOGIN',
+      true // carries the password hash, which the server accepts as the password
     );
 
     const { payload } = await this.listen();
@@ -271,7 +272,12 @@ export class EviqoWebsocketConnection extends EventEmitter {
 
     // Guard against invalid response during service outages
     if (!deviceResponse || !deviceResponse.docs || !Array.isArray(deviceResponse.docs)) {
-      logger.error(`Invalid device query response: ${JSON.stringify(deviceResponse)}`);
+      // Log the shape only: the reply can carry account details
+      const shape =
+        deviceResponse && typeof deviceResponse === 'object'
+          ? `keys=${Object.keys(deviceResponse).join(',')}`
+          : String(deviceResponse);
+      logger.error(`Invalid device query response: ${shape}`);
       throw new Error('Invalid device query response - docs property missing or not iterable');
     }
 
@@ -574,6 +580,7 @@ export class EviqoWebsocketConnection extends EventEmitter {
    * @param byte3 - Third header byte
    * @param byte4 - Fourth header byte (auto-increment if undefined)
    * @param description - Description for logging
+   * @param redact - Never log the payload (it carries a credential)
    */
   async sendMessage(
     payload: Record<string, unknown> | string | null = null,
@@ -581,7 +588,8 @@ export class EviqoWebsocketConnection extends EventEmitter {
     byte2 = 0x00,
     byte3 = 0x00,
     byte4: number | undefined = undefined,
-    description = ''
+    description = '',
+    redact = false
   ): Promise<void> {
     if (this.ws === null) {
       logger.error('Error sending, websocket not created');
@@ -597,7 +605,11 @@ export class EviqoWebsocketConnection extends EventEmitter {
 
       const message = createBinaryMessage(payload, byte1, byte2, byte3, actualByte4);
       logger.info(`SENDING ${description} [byte4=${actualByte4}, counter=${this.messageCounter}]`);
-      logger.debug(`Outbound hex: ${message.toString('hex')}`);
+      logger.debug(
+        redact
+          ? `Outbound hex: ${message.subarray(0, 4).toString('hex')} + ${message.length - 4} bytes [redacted]`
+          : `Outbound hex: ${message.toString('hex')}`
+      );
       this.ws.send(message);
     } catch (error) {
       logger.error(`Error sending message: ${error}`);
